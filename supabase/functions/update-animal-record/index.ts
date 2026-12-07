@@ -45,12 +45,16 @@ serve(async (req) => {
   const { data: { user }, error: authError } = await supabase.auth.getUser(accessToken)
   if (authError || !user) return jsonResponse({ error: 'Invalid or expired access token' }, 401)
 
-  let body: Record<string, unknown>
+  let bodyValue: unknown
   try {
-    body = await req.json()
+    bodyValue = await req.json()
   } catch {
     return jsonResponse({ error: 'Request body must be valid JSON' }, 400)
   }
+  if (!bodyValue || typeof bodyValue !== 'object' || Array.isArray(bodyValue)) {
+    return jsonResponse({ error: 'Request body must be a JSON object' }, 400)
+  }
+  const body = bodyValue as Record<string, unknown>
 
   const { record_id, manual_breed, final_breed, verification_status, notes, location_data, owner_details } = body
   if (typeof record_id !== 'string' ||
