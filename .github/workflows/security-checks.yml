@@ -1,0 +1,32 @@
+name: Security and build checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+
+  image-security-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v1
+        with:
+          deno-version: v1.x
+      - run: deno test supabase/functions/_shared/imageValidation.test.ts
+      - run: deno check supabase/functions/classify-breed/index.ts supabase/functions/get-animal-records/index.ts supabase/functions/update-animal-record/index.ts supabase/functions/get-breeds/index.ts
