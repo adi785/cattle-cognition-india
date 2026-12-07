@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -14,6 +14,13 @@ interface ImageUploadProps {
   onClassificationComplete?: (result: any) => void;
 }
 
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MIME_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
 const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
@@ -21,26 +28,39 @@ const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) =
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
-  
+
   const { user } = useAuth();
   const { toast } = useToast();
 
+  useEffect(() => {
+    return () => {
+      if (preview) URL.revokeObjectURL(preview);
+    };
+  }, [preview]);
+
   const onDrop = useCallback((acceptedFiles: File[]) => {
     const file = acceptedFiles[0];
-    if (file) {
-      setSelectedFile(file);
-      setPreview(URL.createObjectURL(file));
-      setError('');
+    if (!file) return;
+
+    if (!MIME_EXTENSIONS[file.type] || file.size <= 0 || file.size > MAX_IMAGE_BYTES) {
+      setError('Choose a valid JPEG, PNG or WebP image no larger than 10 MB.');
+      return;
     }
+
+    setSelectedFile(file);
+    setPreview(URL.createObjectURL(file));
+    setError('');
   }, []);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     accept: {
-      'image/*': ['.jpeg', '.jpg', '.png', '.webp']
+      'image/jpeg': ['.jpeg', '.jpg'],
+      'image/png': ['.png'],
+      'image/webp': ['.webp'],
     },
     maxFiles: 1,
-    maxSize: 10 * 1024 * 1024, // 10MB
+    maxSize: MAX_IMAGE_BYTES,
   });
 
   const clearFile = () => {
@@ -51,72 +71,68 @@ const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) =
   };
 
   const uploadAndClassify = async () => {
-    if (!selectedFile || !user) return;
+    if (!selectedFile || !user || uploading) return;
+
+    const extension = MIME_EXTENSIONS[selectedFile.type];
+    if (!extension || selectedFile.size <= 0 || selectedFile.size > MAX_IMAGE_BYTES) {
+      setError('Choose a valid JPEG, PNG or WebP image no larger than 10 MB.');
+      return;
+    }
 
     setUploading(true);
     setProgress(10);
     setError('');
 
+    let uploadedPath: string | null = null;
+
     try {
-      // Generate unique filename
-      const fileExt = selectedFile.name.split('.').pop();
-      const fileName = `${user.id}/${Date.now()}.${fileExt}`;
+      const fileName = `${user.id}/${crypto.randomUUID()}.${extension}`;
+      uploadedPath = fileName;
 
       setProgress(30);
-
-      // Upload to Supabase Storage
-      const { data: uploadData, error: uploadError } = await supabase.storage
+      const { error: uploadError } = await supabase.storage
         .from('animal-images')
-        .upload(fileName, selectedFile);
+        .upload(fileName, selectedFile, {
+          contentType: selectedFile.type,
+          upsert: false,
+        });
 
-      if (uploadError) {
-        throw new Error(`Upload failed: ${uploadError.message}`);
-      }
-
-      setProgress(50);
-
-      // Get public URL
-      const { data: urlData } = supabase.storage
-        .from('animal-images')
-        .getPublicUrl(fileName);
+      if (uploadError) throw new Error('Image upload failed. Please try again.');
 
       setProgress(70);
-
-      // Call classification edge function
       const { data: classificationData, error: classificationError } = await supabase.functions
         .invoke('classify-breed', {
           body: {
-            image_url: urlData.publicUrl,
-            animal_id: `${user.id}-${Date.now()}`,
-            user_id: user.id,
+            image_path: fileName,
+            animal_id: crypto.randomUUID(),
             animal_type: animalType,
           },
         });
 
-      if (classificationError) {
-        throw new Error(`Classification failed: ${classificationError.message}`);
+      if (classificationError || !classificationData?.success) {
+        throw new Error('Classification failed. Please retry in a moment.');
       }
 
       setProgress(100);
-
       toast({
-        title: "Classification Complete!",
+        title: 'Classification Complete!',
         description: `Detected breed: ${classificationData.top_prediction.breed} (${(classificationData.top_prediction.confidence * 100).toFixed(1)}% confidence)`,
       });
 
-      if (onClassificationComplete) {
-        onClassificationComplete(classificationData);
-      }
-
-      // Clear the form after successful upload
+      onClassificationComplete?.(classificationData);
       clearFile();
-
+      uploadedPath = null;
     } catch (err: any) {
-      setError(err.message);
+      if (uploadedPath) {
+        // Best-effort cleanup; the private-bucket DELETE policy is scoped to this user's folder.
+        await supabase.storage.from('animal-images').remove([uploadedPath]);
+      }
+      const message = err instanceof Error ? err.message : 'Unable to upload this image.';
+      setError(message);
       toast({
-        title: "Classification Failed",
-        description: err.message,
-        variant: "destructive",
+        title: 'Classification Failed',
+        description: message,
+        variant: 'destructive',
       });
     } finally {
       setUploading(false);
@@ -128,7 +144,6 @@ const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) =
     <Card className="w-full max-w-2xl">
       <CardContent className="p-6">
         <div className="space-y-6">
-          {/* Animal Type Selection */}
           <div className="space-y-2">
             <label className="text-sm font-medium">Animal Type</label>
             <Select value={animalType} onValueChange={(value: 'cattle' | 'buffalo') => setAnimalType(value)}>
@@ -142,13 +157,12 @@ const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) =
             </Select>
           </div>
 
-          {/* File Upload Area */}
           {!selectedFile ? (
             <div
               {...getRootProps()}
               className={`border-2 border-dashed rounded-lg p-8 text-center cursor-pointer transition-colors ${
-                isDragActive 
-                  ? 'border-primary bg-primary/5' 
+                isDragActive
+                  ? 'border-primary bg-primary/5'
                   : 'border-muted-foreground/25 hover:border-primary/50'
               }`}
             >
@@ -170,7 +184,6 @@ const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) =
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Image Preview */}
               <div className="relative">
                 <img
                   src={preview!}
@@ -188,23 +201,20 @@ const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) =
                 </Button>
               </div>
 
-              {/* Progress Bar */}
               {uploading && (
                 <div className="space-y-2">
                   <Progress value={progress} className="w-full" />
                   <p className="text-sm text-center text-muted-foreground">
                     {progress < 30 ? 'Preparing upload...' :
-                     progress < 50 ? 'Uploading image...' :
-                     progress < 70 ? 'Getting image URL...' :
+                     progress < 70 ? 'Uploading image...' :
                      progress < 100 ? 'Analyzing breed...' : 'Complete!'}
                   </p>
                 </div>
               )}
 
-              {/* Upload Button */}
-              <Button 
-                onClick={uploadAndClassify} 
-                disabled={uploading} 
+              <Button
+                onClick={uploadAndClassify}
+                disabled={uploading}
                 className="w-full"
                 size="lg"
               >
@@ -223,7 +233,6 @@ const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) =
             </div>
           )}
 
-          {/* Error Message */}
           {error && (
             <Alert variant="destructive">
               <AlertDescription>{error}</AlertDescription>
