@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.7.1'
+import { detectImageMime, isOwnedImagePath, MAX_IMAGE_BYTES } from '../_shared/imageValidation.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -7,7 +8,6 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 }
 
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
 const supabaseUrl = Deno.env.get('SUPABASE_URL')!
 const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
@@ -21,33 +21,8 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 function getBearerToken(req: Request) {
-  const header = req.headers.get('Authorization') || ''
-  const match = header.match(/^Bearer\s+(.+)$/i)
+  const match = (req.headers.get('Authorization') || '').match(/^Bearer\s+(.+)$/i)
   return match?.[1]?.trim() || null
-}
-
-function isOwnedImagePath(path: unknown, userId: string): path is string {
-  if (typeof path !== 'string' || path.length > 512) return false
-  const escapedUserId = userId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`^${escapedUserId}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.(?:jpe?g|png|webp)$`, 'i').test(path)
-}
-
-function detectImageMime(bytes: Uint8Array): string | null {
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image/jpeg'
-  }
-  if (bytes.length >= 8 &&
-      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e &&
-      bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a &&
-      bytes[6] === 0x1a && bytes[7] === 0x0a) {
-    return 'image/png'
-  }
-  if (bytes.length >= 12 &&
-      String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' &&
-      String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP') {
-    return 'image/webp'
-  }
-  return null
 }
 
 serve(async (req) => {
@@ -60,14 +35,17 @@ serve(async (req) => {
   const { data: { user }, error: authError } = await supabase.auth.getUser(accessToken)
   if (authError || !user) return jsonResponse({ error: 'Invalid or expired access token' }, 401)
 
-  let body: Record<string, unknown>
+  let bodyValue: unknown
   try {
-    body = await req.json()
+    bodyValue = await req.json()
   } catch {
     return jsonResponse({ error: 'Request body must be valid JSON' }, 400)
   }
+  if (!bodyValue || typeof bodyValue !== 'object' || Array.isArray(bodyValue)) {
+    return jsonResponse({ error: 'Request body must be a JSON object' }, 400)
+  }
 
-  const { image_path, animal_id, animal_type } = body
+  const { image_path, animal_id, animal_type } = bodyValue as Record<string, unknown>
   if (!isOwnedImagePath(image_path, user.id)) {
     return jsonResponse({ error: 'image_path must reference an image uploaded to your own folder' }, 400)
   }
@@ -80,9 +58,8 @@ serve(async (req) => {
 
   try {
     const startTime = Date.now()
-
-    // Only read objects from this user's folder in the private animal-images bucket.
-    // Arbitrary URLs are deliberately not accepted (prevents SSRF and public URL bypasses).
+    // Only read objects from this user's folder in the private bucket. Arbitrary URLs
+    // are not accepted, preventing server-side request forgery and public URL bypasses.
     const { data: imageBlob, error: downloadError } = await supabase.storage
       .from('animal-images')
       .download(image_path)
@@ -105,8 +82,7 @@ serve(async (req) => {
     }
 
     // TODO(issue #2): replace this temporary response with real model inference.
-    // These values are intentionally retained here so this security-only change does
-    // not silently change the existing product behavior.
+    // This security change deliberately does not alter the current mock predictions.
     const predictions = animal_type === 'cattle'
       ? [
           { breed: 'gir', confidence: 0.85 },
@@ -121,7 +97,6 @@ serve(async (req) => {
 
     const topPrediction = predictions[0]
     const processingTime = Date.now() - startTime
-
     const { data: animalRecord, error: recordError } = await supabase
       .from('animal_records')
       .upsert({
@@ -130,7 +105,6 @@ serve(async (req) => {
         animal_type,
         predicted_breed: topPrediction.breed,
         confidence_score: topPrediction.confidence,
-        // Store the private Storage object path, never a public URL.
         image_url: image_path,
         verification_status: 'pending',
       }, { onConflict: 'animal_id,user_id' })
@@ -153,8 +127,9 @@ serve(async (req) => {
       })
 
     if (logError) {
+      // The record has already been saved; do not report total failure and trigger
+      // client-side image deletion. Prediction history can be repaired separately.
       console.error('Failed to save prediction history', logError.code)
-      return jsonResponse({ error: 'Failed to save prediction history' }, 500)
     }
 
     return jsonResponse({
