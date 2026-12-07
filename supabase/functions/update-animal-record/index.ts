@@ -4,110 +4,135 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.7.1'
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
 }
 
-// Initialize Supabase client
 const supabaseUrl = Deno.env.get('SUPABASE_URL')!
 const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 const supabase = createClient(supabaseUrl, supabaseServiceKey)
+const VALID_STATUSES = new Set(['pending', 'verified', 'rejected'])
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  })
+}
+
+function getBearerToken(req: Request) {
+  const match = (req.headers.get('Authorization') || '').match(/^Bearer\s+(.+)$/i)
+  return match?.[1]?.trim() || null
+}
+
+function normalizeBreed(value: unknown): string | null | undefined {
+  if (value === null) return null
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 80) return undefined
+  const normalized = value.trim().toLowerCase().replace(/\s+/g, '_')
+  return /^[a-z][a-z0-9_]*$/.test(normalized) ? normalized : undefined
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
 
 serve(async (req) => {
-  // Handle CORS preflight requests
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders })
+  if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
+  if (req.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405)
+
+  const accessToken = getBearerToken(req)
+  if (!accessToken) return jsonResponse({ error: 'Authentication required' }, 401)
+
+  const { data: { user }, error: authError } = await supabase.auth.getUser(accessToken)
+  if (authError || !user) return jsonResponse({ error: 'Invalid or expired access token' }, 401)
+
+  let body: Record<string, unknown>
+  try {
+    body = await req.json()
+  } catch {
+    return jsonResponse({ error: 'Request body must be valid JSON' }, 400)
+  }
+
+  const { record_id, manual_breed, final_breed, verification_status, notes, location_data, owner_details } = body
+  if (typeof record_id !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(record_id)) {
+    return jsonResponse({ error: 'record_id must be a valid UUID' }, 400)
+  }
+
+  const canVerify = ['admin', 'verifier'].includes(String(user.app_metadata?.role || '').toLowerCase())
+  if (verification_status !== undefined && !canVerify) {
+    return jsonResponse({ error: 'Only an authorized verifier can change verification status' }, 403)
+  }
+  if (verification_status !== undefined && !VALID_STATUSES.has(String(verification_status))) {
+    return jsonResponse({ error: 'Invalid verification status' }, 400)
+  }
+  if (notes !== undefined && notes !== null &&
+      (typeof notes !== 'string' || notes.length > 2000)) {
+    return jsonResponse({ error: 'notes must be text with a maximum of 2000 characters' }, 400)
+  }
+  if (location_data !== undefined && location_data !== null && !isPlainObject(location_data)) {
+    return jsonResponse({ error: 'location_data must be an object or null' }, 400)
+  }
+  if (owner_details !== undefined && owner_details !== null && !isPlainObject(owner_details)) {
+    return jsonResponse({ error: 'owner_details must be an object or null' }, 400)
   }
 
   try {
-    // Get user from JWT token
-    const authHeader = req.headers.get('Authorization')
-    if (!authHeader) {
-      return new Response(
-        JSON.stringify({ error: 'Authorization header required' }),
-        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 401 }
-      )
+    const { data: existingRecord, error: lookupError } = await supabase
+      .from('animal_records')
+      .select('id, animal_type')
+      .eq('id', record_id)
+      .eq('user_id', user.id)
+      .maybeSingle()
+
+    if (lookupError || !existingRecord) {
+      return jsonResponse({ error: 'Record not found or access denied' }, 404)
     }
 
-    const { data: { user }, error: authError } = await supabase.auth.getUser(
-      authHeader.replace('Bearer ', '')
-    )
-
-    if (authError || !user) {
-      return new Response(
-        JSON.stringify({ error: 'Invalid or expired token' }),
-        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 401 }
-      )
+    const updateData: Record<string, unknown> = {}
+    for (const [field, value] of [['manual_breed', manual_breed], ['final_breed', final_breed]] as const) {
+      if (value === undefined) continue
+      const normalized = normalizeBreed(value)
+      if (normalized === undefined) return jsonResponse({ error: `${field} is invalid` }, 400)
+      if (normalized !== null) {
+        const { data: breed, error: breedError } = await supabase
+          .from('breeds')
+          .select('breed_code')
+          .eq('breed_code', normalized)
+          .eq('animal_type', existingRecord.animal_type)
+          .maybeSingle()
+        if (breedError || !breed) return jsonResponse({ error: `${field} is not a supported breed for this animal type` }, 400)
+      }
+      updateData[field] = normalized
     }
 
-    const { 
-      record_id, 
-      manual_breed, 
-      final_breed, 
-      verification_status,
-      notes,
-      location_data,
-      owner_details 
-    } = await req.json()
-
-    if (!record_id) {
-      return new Response(
-        JSON.stringify({ error: 'record_id is required' }),
-        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 }
-      )
+    if (verification_status !== undefined) {
+      updateData.verification_status = verification_status
+      updateData.verified_by = verification_status === 'pending' ? null : user.id
     }
-
-    // Prepare update data
-    const updateData: any = {}
-    
-    if (manual_breed) updateData.manual_breed = manual_breed.toLowerCase().replace(/\s+/g, '_')
-    if (final_breed) updateData.final_breed = final_breed.toLowerCase().replace(/\s+/g, '_')
-    if (verification_status) updateData.verification_status = verification_status
     if (notes !== undefined) updateData.notes = notes
-    if (location_data) updateData.location_data = location_data
-    if (owner_details) updateData.owner_details = owner_details
+    if (location_data !== undefined) updateData.location_data = location_data
+    if (owner_details !== undefined) updateData.owner_details = owner_details
 
-    // If verification status is being set, record who verified it
-    if (verification_status && ['verified', 'rejected'].includes(verification_status)) {
-      updateData.verified_by = user.id
+    if (Object.keys(updateData).length === 0) {
+      return jsonResponse({ error: 'No valid fields provided for update' }, 400)
     }
 
     const { data: updatedRecord, error } = await supabase
       .from('animal_records')
       .update(updateData)
       .eq('id', record_id)
-      .eq('user_id', user.id) // Ensure user can only update their own records
+      .eq('user_id', user.id)
       .select()
       .single()
 
-    if (error) {
-      console.error('Error updating animal record:', error)
-      return new Response(
-        JSON.stringify({ error: 'Failed to update animal record', details: error.message }),
-        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 }
-      )
+    if (error || !updatedRecord) {
+      console.error('Failed to update animal record', error?.code || 'unknown')
+      return jsonResponse({ error: 'Failed to update animal record' }, 500)
     }
 
-    if (!updatedRecord) {
-      return new Response(
-        JSON.stringify({ error: 'Record not found or access denied' }),
-        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 404 }
-      )
-    }
-
-    console.log(`Animal record ${record_id} updated by user ${user.id}`)
-
-    return new Response(
-      JSON.stringify({
-        success: true,
-        record: updatedRecord
-      }),
-      { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    )
-
+    return jsonResponse({ success: true, record: updatedRecord })
   } catch (error) {
-    console.error('Error in update-animal-record function:', error)
-    return new Response(
-      JSON.stringify({ error: 'Internal server error', details: error.message }),
-      { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 }
-    )
+    console.error('Unexpected record update error', error instanceof Error ? error.name : 'unknown')
+    return jsonResponse({ error: 'Unable to update this record right now' }, 500)
   }
 })
