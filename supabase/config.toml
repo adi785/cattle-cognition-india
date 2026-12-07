@@ -1,7 +1,10 @@
 project_id = "trvjuxwulzursylufoqv"
 
+# Breed reference data is public and protected by a public-read RLS policy.
 [functions.get-breeds]
 verify_jwt = false
 
+# Classification uses a service-role client internally, so require a valid JWT at the
+# Supabase gateway and verify the user again inside the function before any privileged work.
 [functions.classify-breed]
-verify_jwt = false
+verify_jwt = true
