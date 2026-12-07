@@ -64,11 +64,16 @@ serve(async (req) => {
 
   let body: Record<string, unknown> = {}
   if (req.method === 'POST') {
+    let bodyValue: unknown
     try {
-      body = await req.json()
+      bodyValue = await req.json()
     } catch {
       return jsonResponse({ error: 'Request body must be valid JSON' }, 400)
     }
+    if (!bodyValue || typeof bodyValue !== 'object' || Array.isArray(bodyValue)) {
+      return jsonResponse({ error: 'Request body must be a JSON object' }, 400)
+    }
+    body = bodyValue as Record<string, unknown>
   }
 
   const url = new URL(req.url)
