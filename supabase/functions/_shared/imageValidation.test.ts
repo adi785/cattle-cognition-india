@@ -10,7 +10,7 @@ Deno.test('accepts an image path in the authenticated user folder', () => {
 
 Deno.test('rejects another user folder and path traversal', () => {
   if (isOwnedImagePath('another-user/sample.jpg', USER_ID)) {
-    throw new Error('Expected a different user's path to be rejected')
+    throw new Error("Expected another user path to be rejected")
   }
   if (isOwnedImagePath(`${USER_ID}/../other-user/sample.jpg`, USER_ID)) {
     throw new Error('Expected a path traversal attempt to be rejected')
