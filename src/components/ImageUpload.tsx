@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -26,6 +26,7 @@ const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) =
   const [preview, setPreview] = useState<string | null>(null);
   const [animalType, setAnimalType] = useState<'cattle' | 'buffalo'>('cattle');
   const [uploading, setUploading] = useState(false);
+  const uploadInFlightRef = useRef(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
 
@@ -71,10 +72,12 @@ const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) =
   };
 
   const uploadAndClassify = async () => {
-    if (!selectedFile || !user || uploading) return;
+    if (!selectedFile || !user || uploading || uploadInFlightRef.current) return;
+    uploadInFlightRef.current = true;
 
     const extension = MIME_EXTENSIONS[selectedFile.type];
     if (!extension || selectedFile.size <= 0 || selectedFile.size > MAX_IMAGE_BYTES) {
+      uploadInFlightRef.current = false;
       setError('Choose a valid JPEG, PNG or WebP image no larger than 10 MB.');
       return;
     }
@@ -135,6 +138,7 @@ const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) =
         variant: 'destructive',
       });
     } finally {
+      uploadInFlightRef.current = false;
       setUploading(false);
       setTimeout(() => setProgress(0), 1000);
     }
@@ -160,11 +164,10 @@ const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) =
           {!selectedFile ? (
             <div
               {...getRootProps()}
-              className={`border-2 border-dashed rounded-lg p-8 text-center cursor-pointer transition-colors ${
-                isDragActive
-                  ? 'border-primary bg-primary/5'
-                  : 'border-muted-foreground/25 hover:border-primary/50'
-              }`}
+              className={`border-2 border-dashed rounded-lg p-8 text-center cursor-pointer transition-colors ${isDragActive
+                ? 'border-primary bg-primary/5'
+                : 'border-muted-foreground/25 hover:border-primary/50'
+                }`}
             >
               <input {...getInputProps()} />
               <Camera className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
@@ -206,8 +209,8 @@ const ImageUpload: React.FC<ImageUploadProps> = ({ onClassificationComplete }) =
                   <Progress value={progress} className="w-full" />
                   <p className="text-sm text-center text-muted-foreground">
                     {progress < 30 ? 'Preparing upload...' :
-                     progress < 70 ? 'Uploading image...' :
-                     progress < 100 ? 'Analyzing breed...' : 'Complete!'}
+                      progress < 70 ? 'Uploading image...' :
+                        progress < 100 ? 'Analyzing breed...' : 'Complete!'}
                   </p>
                 </div>
               )}
