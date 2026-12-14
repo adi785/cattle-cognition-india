@@ -7,7 +7,7 @@ AI-powered cattle and buffalo breed identification for India.
 Requirements: Node.js and npm.
 
 ```sh
-npm install
+npm ci
 npm run dev
 ```
 

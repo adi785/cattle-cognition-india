@@ -85,15 +85,15 @@ serve(async (req) => {
     // This security change deliberately does not alter the current mock predictions.
     const predictions = animal_type === 'cattle'
       ? [
-          { breed: 'gir', confidence: 0.85 },
-          { breed: 'sahiwal', confidence: 0.12 },
-          { breed: 'jersey_cross', confidence: 0.03 },
-        ]
+        { breed: 'gir', confidence: 0.85 },
+        { breed: 'sahiwal', confidence: 0.12 },
+        { breed: 'jersey_cross', confidence: 0.03 },
+      ]
       : [
-          { breed: 'murrah', confidence: 0.78 },
-          { breed: 'nili_ravi', confidence: 0.15 },
-          { breed: 'surti', confidence: 0.07 },
-        ]
+        { breed: 'murrah', confidence: 0.78 },
+        { breed: 'nili_ravi', confidence: 0.15 },
+        { breed: 'surti', confidence: 0.07 },
+      ]
 
     const topPrediction = predictions[0]
     const processingTime = Date.now() - startTime
