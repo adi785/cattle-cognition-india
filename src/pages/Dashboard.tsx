@@ -7,6 +7,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { supabase } from '@/integrations/supabase/client';
 import { Camera, Database, TrendingUp, Clock, Eye } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { useNavigate } from 'react-router-dom';
+import { calculateDashboardMetrics } from '@/lib/dashboardMetrics';
 
 interface AnimalRecord {
   id: string;
@@ -24,6 +26,7 @@ interface DashboardStats {
   pendingVerification: number;
   averageConfidence: number;
   recentClassifications: number;
+  sampleSize: number;
 }
 
 const Dashboard = () => {
@@ -32,11 +35,13 @@ const Dashboard = () => {
     pendingVerification: 0,
     averageConfidence: 0,
     recentClassifications: 0,
+    sampleSize: 0,
   });
   const [recentRecords, setRecentRecords] = useState<AnimalRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const { user } = useAuth();
   const { toast } = useToast();
+  const navigate = useNavigate();
 
   const fetchDashboardData = async () => {
     if (!user) return;
@@ -62,26 +67,12 @@ const Dashboard = () => {
 
       // Calculate stats
       const totalRecords = records.pagination?.total || 0;
-      const pendingVerification = animalRecords.filter(
-        (record: AnimalRecord) => record.verification_status === 'pending'
-      ).length;
-
-      const averageConfidence = animalRecords.length > 0
-        ? animalRecords.reduce((sum: number, record: AnimalRecord) => 
-            sum + (record.confidence_score || 0), 0) / animalRecords.length
-        : 0;
-
-      // Recent classifications (last 24 hours)
-      const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-      const recentClassifications = animalRecords.filter(
-        (record: AnimalRecord) => new Date(record.created_at) > oneDayAgo
-      ).length;
+      const recentMetrics = calculateDashboardMetrics(animalRecords);
 
       setStats({
         totalRecords,
-        pendingVerification,
-        averageConfidence: averageConfidence * 100,
-        recentClassifications,
+        ...recentMetrics,
+        averageConfidence: recentMetrics.averageConfidence * 100,
       });
 
     } catch (error: any) {
@@ -157,13 +148,13 @@ const Dashboard = () => {
 
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Pending Review</CardTitle>
+            <CardTitle className="text-sm font-medium">Pending Review (latest 5)</CardTitle>
             <Clock className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{stats.pendingVerification}</div>
             <p className="text-xs text-muted-foreground">
-              Awaiting verification
+              Among the latest {stats.sampleSize} records
             </p>
           </CardContent>
         </Card>
@@ -176,20 +167,20 @@ const Dashboard = () => {
           <CardContent>
             <div className="text-2xl font-bold">{stats.averageConfidence.toFixed(1)}%</div>
             <p className="text-xs text-muted-foreground">
-              Classification accuracy
+              Model confidence across the latest {stats.sampleSize} records; not measured accuracy
             </p>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Recent (24h)</CardTitle>
+            <CardTitle className="text-sm font-medium">Recent (24h, latest 5)</CardTitle>
             <Camera className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{stats.recentClassifications}</div>
             <p className="text-xs text-muted-foreground">
-              New classifications
+              Among the latest {stats.sampleSize} records
             </p>
           </CardContent>
         </Card>
@@ -207,7 +198,7 @@ const Dashboard = () => {
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-xl font-semibold">Recent Classifications</h2>
-            <Button variant="outline" size="sm">
+            <Button variant="outline" size="sm" onClick={() => navigate('/records')}>
               <Eye className="h-4 w-4 mr-2" />
               View All
             </Button>

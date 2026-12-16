@@ -11,6 +11,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { supabase } from '@/integrations/supabase/client';
 import { Search, Filter, Eye, Edit, Calendar, CircleDot } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { getNotesPreview } from '@/lib/recordPresentation';
 
 interface AnimalRecord {
   id: string;
@@ -220,7 +221,7 @@ const Records = () => {
                   <span>{new Date(record.created_at).toLocaleDateString()}</span>
                 </div>
                 {record.manual_breed && <div><span className="font-medium">Manual ID:</span> {formatBreedName(record.manual_breed)}</div>}
-                {record.notes && <div><span className="font-medium">Notes:</span> {record.notes.substring(0, 50)}{record.notes.length > 50 ? '…' : ''}</div>}
+                {record.notes && <div><span className="font-medium">Notes:</span> {getNotesPreview(record.notes)}</div>}
               </div>
               <div className="flex gap-2 mt-4">
                 <Dialog>
