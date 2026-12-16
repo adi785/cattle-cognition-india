@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { supabase } from '@/integrations/supabase/client';
 import { Search, Filter, Eye, Edit, Calendar, CircleDot } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+
+const PAGE_SIZE = 50;
 
 interface AnimalRecord {
   id: string;
@@ -35,6 +37,10 @@ interface AnimalRecord {
 const Records = () => {
   const [records, setRecords] = useState<AnimalRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [totalRecords, setTotalRecords] = useState(0);
+  const requestIdRef = useRef(0);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [animalTypeFilter, setAnimalTypeFilter] = useState<string>('all');
@@ -50,30 +56,33 @@ const Records = () => {
     String(user?.app_metadata?.role || '').toLowerCase()
   );
 
-  const fetchRecords = async () => {
+  const fetchRecords = async (offset = 0, append = false) => {
     if (!user) return;
-
+    const requestId = ++requestIdRef.current;
+    if (append) setLoadingMore(true); else { setLoading(true); setRecords([]); }
     try {
-      setLoading(true);
       const queryParams = new URLSearchParams();
       if (statusFilter !== 'all') queryParams.append('status', statusFilter);
       if (animalTypeFilter !== 'all') queryParams.append('animal_type', animalTypeFilter);
-      queryParams.append('limit', '50');
-
-      const { data: response, error } = await supabase.functions.invoke('get-animal-records', {
-        body: Object.fromEntries(queryParams),
-      });
+      queryParams.append('limit', String(PAGE_SIZE));
+      queryParams.append('offset', String(offset));
+      const { data: response, error } = await supabase.functions.invoke('get-animal-records', { body: Object.fromEntries(queryParams) });
       if (error) throw new Error(error.message);
-      setRecords(response.records || []);
-    } catch (error: any) {
-      console.error('Error fetching records:', error);
-      toast({
-        title: 'Error',
-        description: 'Failed to load animal records',
-        variant: 'destructive',
+      if (requestId !== requestIdRef.current) return;
+      const pageRecords: AnimalRecord[] = response?.records || [];
+      setRecords((current) => {
+        if (!append) return pageRecords;
+        const ids = new Set(current.map((record) => record.id));
+        return [...current, ...pageRecords.filter((record) => !ids.has(record.id))];
       });
+      setHasMore(Boolean(response?.pagination?.has_more));
+      setTotalRecords(Number(response?.pagination?.total ?? pageRecords.length));
+    } catch (error: any) {
+      if (requestId !== requestIdRef.current) return;
+      console.error('Error fetching records:', error);
+      toast({ title: 'Error', description: append ? 'Failed to load more animal records' : 'Failed to load animal records', variant: 'destructive' });
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) { setLoading(false); setLoadingMore(false); }
     }
   };
 
@@ -262,6 +271,14 @@ const Records = () => {
         ))}
       </div>
 
+      {records.length > 0 && (
+        <div className="flex flex-col items-center gap-2">
+          <p className="text-sm text-muted-foreground">Showing {records.length} of {totalRecords} records</p>
+          {hasMore && <Button variant="outline" onClick={() => fetchRecords(records.length, true)} disabled={loadingMore}>
+            {loadingMore ? 'Loading…' : 'Load more records'}
+          </Button>}
+        </div>
+      )}
       <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
         <DialogContent>
           <DialogHeader>
